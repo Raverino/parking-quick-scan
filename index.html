@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parking Quick Scan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/style.css?v=20261202d">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body>
+<header class="appbar">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">P</span>
+    <div>
+      <h1>Parking Quick Scan</h1>
+      <div class="tagline">Parking, mobility and TOD advice for housing projects</div>
+    </div>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<div class="shell">
+  <nav class="tabs" role="tablist" aria-label="Sections">
+    <div class="nav-group" role="presentation">Analysis</div>
+    <button role="tab" id="tab-scan" aria-selected="true" data-view="scan">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6-7-11.5a7 7 0 0 1 14 0C19 15 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Site scan</button>
+    <button role="tab" id="tab-reach" aria-selected="false" data-view="reach">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r=".6"/></svg>Reach</button>
+    <button role="tab" id="tab-tod" aria-selected="false" data-view="tod">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>TOD and green</button>
+    <button role="tab" id="tab-scen" aria-selected="false" data-view="scen">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1.5"/><rect x="14" y="4" width="7" height="16" rx="1.5"/></svg>Scenarios</button>
+    <div class="nav-group" role="presentation">Deliverables</div>
+    <button role="tab" id="tab-report" aria-selected="false" data-view="report">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>SO report</button>
+    <button role="tab" id="tab-plan" aria-selected="false" data-view="plan">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5v16h14V4h-4"/><rect x="9" y="2.5" width="6" height="3" rx="1"/><path d="M8.5 12l2 2 4-4"/></svg>Mobility plan</button>
+    <div class="nav-group" role="presentation">Reference</div>
+    <button role="tab" id="tab-rules" aria-selected="false" data-view="rules">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H20v14H5.5A1.5 1.5 0 0 0 4 19.5z"/><path d="M4 19.5A1.5 1.5 0 0 0 5.5 21H20v-3"/></svg>Municipal rules</button>
+    <button role="tab" id="tab-method" aria-selected="false" data-view="method">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7" ry="2.5"/><path d="M5 5.5v13c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-13M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></svg>Data and method</button>
+  </nav>
+
+  <main class="main">
+    <section id="view-scan">
+      <div class="score" id="score" aria-live="polite"></div>
+      <section class="board" id="location"></section>
+      <section class="board" id="drawing"></section>
+      <section class="board" id="project"></section>
+      <section class="board" id="cards"></section>
+      <section class="board" id="parking"></section>
+      <section class="board" id="bikes"></section>
+      <section class="board" id="business"></section>
+      <section class="board" id="outcome"></section>
+    </section>
+
+    <section id="view-reach" hidden><div id="reach"></div></section>
+
+    <section id="view-tod" hidden><div id="tod"></div></section>
+
+    <section id="view-scen" hidden><div id="scen"></div></section>
+
+    <section id="view-report" hidden>
+      <div class="toolbar">
+        <button class="btn" id="copy-report">Copy report as text</button>
+        <span class="hint" id="copy-msg">Paste it into Word or your report template. Use the browser's Print to save a PDF.</span>
+      </div>
+      <article class="report" id="report"></article>
+    </section>
+
+    <section id="view-plan" hidden>
+      <div class="toolbar">
+        <button class="btn" id="copy-plan">Copy plan as text</button>
+        <span class="hint" id="plan-msg">A draft for the permit application. Fill in every [bracket] with the developer and the operator.</span>
+      </div>
+      <article class="report" id="plan"></article>
+    </section>
+
+    <section id="view-rules" hidden><div class="stack-col" id="rules"></div></section>
+    <section id="view-method" hidden><div class="stack-col" id="method"></div></section>
+
+    <footer class="foot">Pilot · indicative, not a permit decision · Map © PDOK (BRT-Achtergrondkaart) · Parcels © Kadaster (BRK) · Stops © OpenStreetMap contributors via OpenFreeMap · Parking areas © RDW · Car ownership © CBS · Routes © Valhalla (FOSSGIS) · Concept: Dimas (2025)</footer>
+  </main>
+</div>
+<script type="importmap">
+{ "imports": {
+  "./js/art.js": "./js/art.js?v=20261202d",
+  "./js/calc.js": "./js/calc.js?v=20261202d",
+  "./js/drawing.js": "./js/drawing.js?v=20261202d",
+  "./js/location.js": "./js/location.js?v=20261202d",
+  "./js/plan.js": "./js/plan.js?v=20261202d",
+  "./js/report.js": "./js/report.js?v=20261202d",
+  "./js/rules/denhaag.js": "./js/rules/denhaag.js?v=20261202d",
+  "./js/rules/funding.js": "./js/rules/funding.js?v=20261202d",
+  "./js/rules/index.js": "./js/rules/index.js?v=20261202d",
+  "./js/rules/national.js": "./js/rules/national.js?v=20261202d",
+  "./js/rules/rotterdam.js": "./js/rules/rotterdam.js?v=20261202d",
+  "./js/tod.js": "./js/tod.js?v=20261202d"
+} }
+</script>
+<script type="module" src="js/main.js?v=20261202d"></script>
+</body>
+</html>
