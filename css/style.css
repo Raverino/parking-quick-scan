@@ -424,3 +424,44 @@ tr.total td { font-weight: 600; border-top: 2px solid var(--border-strong); }
 .ptable td:first-child, #bikes table td:first-child { min-width: 170px; }
 .ptable td, #bikes table td { vertical-align: middle; }
 .bk-in { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+
+/* ---------- Waterfall in columns (Result) ---------- */
+.wf-sum { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.wf-sum b { color: var(--text); font-variant-numeric: tabular-nums; } .wf-sum b.accent { color: var(--accent-text); }
+.wfv { display: flex; gap: 6px; align-items: stretch; overflow-x: auto; padding-bottom: 2px; }
+.wfc { flex: 1 1 0; min-width: 64px; display: flex; flex-direction: column; gap: 6px; }
+.wft { position: relative; height: 190px; border-bottom: 1px solid var(--border-strong); margin-top: 18px; }
+.wfb { position: absolute; left: 12%; right: 12%; border-radius: 3px 3px 0 0; }
+.wfc.total .wfb { background: var(--sand); } .wfc.cut .wfb { background: var(--coral); border-radius: 3px; }
+.wfc.add .wfb { background: var(--leaf); border-radius: 3px; } .wfc.final .wfb { background: var(--accent); }
+.wfn { position: absolute; left: 0; right: 0; text-align: center; transform: translateY(-2px); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 2px; }
+.wfc.cut .wfn { color: var(--coral); } .wfc.add .wfn { color: var(--leaf); } .wfc.final .wfn { color: var(--accent-text); font-size: 15px; }
+.wfl { position: absolute; left: 88%; right: -6px; border-top: 1px dashed var(--muted); z-index: 1; width: calc(12% + 6px + 12%); }
+.wfx { font-size: 11.5px; line-height: 1.3; color: var(--muted); text-align: center; hyphens: auto; overflow-wrap: anywhere; }
+.wfc.final .wfx, .wfc.total .wfx { color: var(--text); font-weight: 600; }
+
+/* ---------- Checks you can tick off ---------- */
+ul.checks .row { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+  border: 1px solid var(--border); border-radius: var(--r); padding: 8px 12px; background: var(--surface); font-size: 13px; }
+ul.checks li.done .row { background: var(--surface-2); color: var(--muted); }
+ul.checks li.done .row > span:nth-child(2) { text-decoration: line-through; text-decoration-color: var(--border-strong); }
+ul.checks .row a.art { text-decoration: none; }
+@media (max-width: 520px) { ul.checks .row { grid-template-columns: 64px minmax(0, 1fr); } ul.checks .row .art, ul.checks .row .btn { grid-column: 2; justify-self: start; } }
+
+/* ---------- Inputs with a button ---------- */
+.with-btn { display: flex; gap: 6px; align-items: center; } .with-btn input { flex: 1 1 auto; min-width: 0; }
+#parking .seg, #bikes .seg { margin-bottom: 12px; }
+
+/* ---------- Node-place ---------- */
+.np-wrap { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 720px) { .np-wrap { grid-template-columns: minmax(0, 1fr); } }
+.np-wrap .np { max-width: 300px; }
+.np .np-bal { fill: var(--mint-soft); } .np .np-node { fill: var(--sky-soft); } .np .np-place { fill: var(--sun-soft); }
+.np .np-dep { fill: var(--coral-soft); } .np .np-str { fill: var(--grape-soft); }
+.np .np-lab { font-size: 10.5px; fill: var(--muted); font-weight: 600; }
+.np .np-tick { font-size: 9.5px; fill: var(--faint); } .np .np-axis { font-size: 11px; fill: var(--muted); }
+.np-parts h4 { margin: 0 0 6px; font-size: 14px; } .np-parts h4 .soft { font-weight: 400; font-size: 12px; }
+.np-parts ul { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.np-parts li { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(60px, 1fr) auto; gap: 10px; align-items: center; font-size: 12.5px; }
+.np-pb { height: 8px; background: var(--surface-3); border-radius: 4px; overflow: hidden; } .np-pb i { display: block; height: 100%; background: var(--accent); }
+.np-pv { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; font-size: 11.5px; }

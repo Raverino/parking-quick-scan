@@ -8,7 +8,7 @@ const eur = x => "€" + Math.round(x).toLocaleString("en-GB");
 const ph = t => `<span class="ph">[${esc(t)}]</span>`;
 const li = list => `<ul class="plain">${list.map(t => `<li>${t}</li>`).join("")}</ul>`;
 
-export function renderPlan(el, r, state, { R, biz, bk, co, tod, np, gc, adv }) {
+export function renderPlan(el, r, state, { R, bk, co, tod, np, gc, adv }) {
   const p = state.project, loc = state.loc, Y = R.contractYears;
   const played = r.measuresOut.filter(m => m.pct > 0);
   const vehicles = played.filter(m => m.units > 0 && m.m.kind !== "bikes");
@@ -27,7 +27,7 @@ export function renderPlan(el, r, state, { R, biz, bk, co, tod, np, gc, adv }) {
     r.extraBikes ? `${r.extraBikes} extra long-stay bicycle spaces in ${ph("bicycle storage location")}.` : "",
     played.some(m => m.m.app) ? `A resident app from ${ph("MaaS provider")} that books the shared vehicles and shows public transport.` : "",
     r.chosenKey === "mixed" ? "Garage spaces are not sold or assigned to homes. Residents, staff and visitors use the same spaces at different times." : "",
-    `Residents get access through ${ph("subscription included in service costs / individual membership")}; the costs per home are ${biz.quoted ? eur(biz.perHome) + " per month at the quoted prices" : ph("to be agreed with the operator")}.`
+    `Residents get access through ${ph("subscription included in service costs / individual membership")}; the costs per home are ${ph("to be agreed with the operator")}.`
   ].filter(Boolean);
 
   const phases = [
@@ -91,7 +91,7 @@ export function renderPlan(el, r, state, { R, biz, bk, co, tod, np, gc, adv }) {
       ${phases.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</tbody></table></div>
 
     <h2>11. Costs and responsibilities</h2>
-    <p>Parking construction avoided: ${eur(r.cost.saved)} (${fi(r.saved)} spaces). ${biz.vehicles ? `The shared vehicles replace ${f1(biz.spaces)} of these spaces; their contracts break even at ${eur(biz.breakEven)} per vehicle per month over ${biz.years} years.` : ""} ${biz.quoted ? `At the quoted prices the contracts cost ${eur(biz.contractPV)} over ${biz.years} years, a net result of ${eur(biz.net)}.` : ""}</p>
+    <p>Parking construction avoided: ${eur(r.cost.saved)} (${fi(r.saved)} spaces).</p>
     ${li([
       `Developer: ${ph("contracts until handover, buy-out of the first years or not")}.`,
       `VvE or landlord: ${ph("operator contract after handover, through service costs")}.`,

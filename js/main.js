@@ -1,7 +1,8 @@
 import { CARDS, cardFor, NATIONAL as N, PARKING_TYPES as T, WIJCHEN_URL, MPG, UBC_URL, SLO_URL, PBL_URL } from "./rules/index.js";
-import { compute, num, up, carbon, business, bikes } from "./calc.js";
+import { compute, num, up, carbon, bikes } from "./calc.js";
 import * as geo from "./location.js";
 import * as draw from "./drawing.js";
+import { loadZones, zoneAt } from "./zones.js";
 import { renderReport, reportText } from "./report.js";
 import { renderPlan, planText } from "./plan.js";
 import { ART, PARK_ART } from "./art.js";
@@ -29,13 +30,14 @@ const state = {
     spaces: Object.fromEntries(Object.keys(T).map(k => [k, ""])),
     cost: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, v.cost])),
     area: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, v.area])),
+    mode: "spaces", m2: {},
     co2: Object.fromEntries(Object.entries(T).map(([k, v]) => [k, v.co2m2]))
   },
-  biz: { years: "", rate: 0, quotes: {}, appQuote: "" },
-  bikes: { count: "", design: "", aisle: "", twoTier: false },
+  bikes: { count: "", design: "", designSpaces: "", mode: "m2", aisle: "", twoTier: false },
   carbon: { shadowPrice: MPG.shadowPrice },
   tod: { m: {}, climate: { heat: null, flood: null }, roofM2: "", unpavedM2: "" },
-  reach: null
+  reach: null,
+  checked: {} // checks the advisor ticked off, by their text
 };
 const BANDS = [400, 800, 1200]; // rings drawn on the map, in metres
 
@@ -44,7 +46,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const f1 = x => (Math.round(x * 10) / 10).toLocaleString("en-GB");
-const fi = x => Math.round(x).toLocaleString("en-GB");
+const fi = x => (Math.round(x) || 0).toLocaleString("en-GB");
 const eur = x => "€" + Math.round(x).toLocaleString("en-GB");
 const eurShort = x => x >= 1e6 ? `€${(x / 1e6).toFixed(2)}M` : eur(x);
 const chip = (k, t) => `<span class="chip ${k}">${esc(t)}</span>`;
@@ -65,7 +67,7 @@ function useOptions(sel) {
 }
 
 /* ---------- 1. Location ---------- */
-let map, marker, ringLayer, stopLayer, zoneLayer, garageLayer, plotLayer, greenLayer;
+let map, marker, ringLayer, stopLayer, zoneLayer, garageLayer, plotLayer, greenLayer, policyLayer, policyFor = null;
 let drawing = null; // corner points while the plot outline is being drawn
 let closeSugg = () => {};
 let locSeq = 0; // newest location request; older answers are dropped
@@ -93,6 +95,7 @@ function renderLocationShell() {
   L.tileLayer("https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/grijs/EPSG:3857/{z}/{x}/{y}.png", {
     maxZoom: 19, attribution: 'Kaart © <a href="https://www.pdok.nl/">PDOK</a> BRT-Achtergrondkaart'
   }).addTo(map);
+  policyLayer = L.layerGroup().addTo(map);
   ringLayer = L.layerGroup().addTo(map); stopLayer = L.layerGroup().addTo(map);
   zoneLayer = L.layerGroup().addTo(map); garageLayer = L.layerGroup().addTo(map);
   plotLayer = L.layerGroup().addTo(map); greenLayer = L.layerGroup().addTo(map);
@@ -296,6 +299,19 @@ async function applyAddress(a, keepView) {
   if (plot) geo.plotRings(plot, BANDS).then(rings => { if (my === locSeq) rings.forEach((g, i) => L.geoJSON(g, { style: ringStyle(i) }).addTo(ringLayer)); }).catch(() => {});
   else BANDS.forEach((r, i) => L.circle([a.lat, a.lon], { radius: r, ...ringStyle(i) }).addTo(ringLayer));
   if (marker && plot) marker.setOpacity(0.5); else if (marker) marker.setOpacity(1);
+  loc.zoneFromMap = false; loc.sub = null; loc.zoneEdge = null;
+  if (R.zoneData) {
+    try {
+      const fc = await loadZones(R.zoneData);
+      if (my !== locSeq) return;
+      paintPolicyZones(fc);
+      const z = zoneAt(fc, a.lat, a.lon);
+      if (z.zone && R.zones[z.zone]) {
+        Object.assign(loc, { zone: z.zone, zoneFromMap: true, sub: z.sub, zoneEdge: Math.round(z.edge), subEdge: Math.round(z.subEdge), approxSub: z.approxSub });
+        loc.zoneConfirmed = z.edge >= ZONE_EDGE_M && (z.subEdge >= SUB_EDGE_M || !z.approxSub);
+      }
+    } catch { loc.errors.zone = "The zone map could not be loaded; pick the zone yourself."; }
+  }
   update(); renderFacts();
 
   const pt = { lat: a.lat, lon: a.lon };
@@ -330,6 +346,17 @@ async function applyAddress(a, keepView) {
   update(); renderFacts();
 }
 
+// Within these distances of a border the zone is shown, but you confirm it on the map.
+const ZONE_EDGE_M = 25, SUB_EDGE_M = 60;
+const ZONE_STYLE = { A: { color: "#d9480f", fillColor: "#f08c4a" }, B: { color: "#5c8a2e", fillColor: "#9cc46a" }, C: { color: "#b08900", fillColor: "#f2d27a" } };
+function paintPolicyZones(fc) {
+  if (policyFor === R.id) return;
+  policyFor = R.id; policyLayer.clearLayers();
+  L.geoJSON(fc, { interactive: false, style: f => f.properties.zone.length === 1
+    ? { ...ZONE_STYLE[f.properties.zone], weight: 1.5, opacity: 0.7, fillOpacity: 0.07 }
+    : { color: "#7c2d12", weight: 2, dashArray: "5 5", fill: false, opacity: 0.8 } }).addTo(policyLayer);
+}
+
 function fact(k, tag, body, details) {
   return `<div class="fact"><div class="head"><span class="k">${k}</span>${tag || ""}</div>${body ? `<div class="v">${body}</div>` : ""}${details ? more(details) : ""}</div>`;
 }
@@ -352,10 +379,12 @@ function renderFacts() {
         `Source: PDOK Locatieserver (BAG). ${esc(loc.wijk || "")}${loc.buurt ? " · " + esc(loc.buurt) : ""}`)}
       ${fact("Municipality", loc.gemeente ? (hasCard ? chip("ok", "Rules available") : chip("no", "No rules for this municipality yet")) : "", `<b>${esc(loc.gemeente || "–")}</b>`,
         `Municipal rules in this pilot: ${CARDS.map(c => esc(c.municipality)).join(", ")}. The rules switch by themselves when the address lies in one of these municipalities.`)}
-      ${fact("Parking area", loc.zoneConfirmed ? chip("ok", "Checked") : chip("warn", "Confirm on the map"),
+      ${fact("Parking area", loc.zoneFromMap ? (loc.zoneConfirmed ? chip("ok", "From the zone map") : chip("warn", "Near a border: confirm")) : loc.zoneConfirmed ? chip("ok", "Checked") : chip("warn", "Confirm on the map"),
         `<div class="zone-pick" role="radiogroup" aria-label="Parking area">${Object.entries(R.zones).map(([z, v]) => `<label><input type="radio" name="zone" value="${z}" ${loc.zone === z ? "checked" : ""}>${esc(v.short)}</label>`).join("")}</div>
-         <label class="check"><input type="checkbox" id="zone-ok" ${loc.zoneConfirmed ? "checked" : ""}> I checked it on the ${link(R.zoneMap, `area map (${R.artLabel(R.zoneMap)})`)}</label>`,
-        `${esc(R.zones[loc.zone] ? R.zones[loc.zone].label : "")}. ${esc(R.zoneNote)}`)}
+         ${loc.zoneFromMap ? `<div class="soft">${esc(R.zones[loc.zone].label)}${loc.sub && R.subZones ? ` · <b>${esc(R.subZones[loc.sub].label)}</b>` : ""}. ${loc.zoneEdge < ZONE_EDGE_M ? `${fi(loc.zoneEdge)} m from a zone border. ` : ""}${loc.approxSub && loc.subEdge < SUB_EDGE_M ? `${fi(loc.subEdge)} m from the Centrum border, which is traced and accurate to about 50 m. ` : ""}</div>` : ""}
+         ${loc.errors.zone ? `<div class="soft">${esc(loc.errors.zone)}</div>` : ""}
+         <label class="check"><input type="checkbox" id="zone-ok" ${loc.zoneConfirmed ? "checked" : ""}> ${loc.zoneFromMap ? "Zone confirmed" : "I checked it"} on the ${link(R.zoneMap, `area map (${R.artLabel(R.zoneMap)})`)}</label>`,
+        `${esc(R.zones[loc.zone] ? R.zones[loc.zone].label : "")}. ${esc(R.zoneNote)}${R.zoneData ? " The zones are drawn on the map: orange A, green B, yellow C; the dashed line is the Centrum subarea." : ""}`)}
       ${R.flags.length ? fact("Policy areas", "", R.flags.map(f => { const h = f.hint && f.hint(loc);
         return `<label class="check"><input type="checkbox" data-flag="${f.id}" ${loc.flags[f.id] ? "checked" : ""}> ${esc(f.label)}${h && !loc.flags[f.id] ? ` <span class="soft">(${esc(h.name)} is ${fi(h.d)} m away)</span>` : ""}</label>`; }).join(""),
         `These areas are drawn only on the policy maps, so you tick them yourself. ${R.flags.filter(f => f.art).map(f => art(f.art)).filter((x, i, a) => a.indexOf(x) === i).join(", ")}.`) : ""}
@@ -375,7 +404,7 @@ function renderFacts() {
       ${fact("Garages nearby", "", (loc.garages || []).length ? loc.garages.slice(0, 3).map(g => `${esc(g.name)} · ${fi(g.d)} m`).join("<br>") : loading ? wait : "None registered within walking distance",
         `RDW garages within ${fi(R.walkResidents[loc.zone] || 400)} m, the walking distance ${esc(R.municipality)} accepts for residents: options to park or place shared cars elsewhere.`)}
     </div>`;
-  $$("input[name=zone]", el).forEach(i => i.addEventListener("change", e => { loc.zone = e.target.value; loc.zoneConfirmed = false; update(); renderFacts(); }));
+  $$("input[name=zone]", el).forEach(i => i.addEventListener("change", e => { loc.zone = e.target.value; loc.zoneConfirmed = false; loc.zoneFromMap = false; loc.sub = null; update(); renderFacts(); }));
   $("#zone-ok", el).addEventListener("change", e => { loc.zoneConfirmed = e.target.checked; update(); renderFacts(); });
   const pp = $("#paid-planned", el);
   if (pp) pp.addEventListener("change", e => { loc.paidPlanned = e.target.checked; update(); renderFacts(); });
@@ -402,13 +431,13 @@ function connectionsFact(loc) {
 function setCard(card) {
   R = card;
   const loc = state.loc, p = state.project;
-  loc.zone = R.defaultZone; loc.zoneConfirmed = false; loc.flags = {};
+  loc.zone = R.defaultZone; loc.zoneConfirmed = false; loc.zoneFromMap = false; loc.sub = null; loc.flags = {};
+  if (policyLayer) { policyLayer.clearLayers(); policyFor = null; }
   state.measures = NO_MEASURES();
   p.nonRes.forEach(u => { if (!R.nonRes[u.use]) u.use = "office"; });
   p.oldUses.forEach(u => { if (u.use !== "homes" && !R.nonRes[u.use]) u.use = "office"; });
   p.homes.forEach(h => { if (!(h.cat in R.categories)) h.cat = "owner"; });
-  state.biz.quotes = {}; state.biz.years = "";
-  renderProject(); renderBusinessShell(); renderRules(); renderMethod(); renderMeta();
+  renderProject(); renderRules(); renderMethod(); renderMeta();
 }
 
 function renderMeta() {
@@ -578,11 +607,19 @@ function renderCards(r) {
 
   const gCut = r.mixedOk ? r.raw.separate - r.raw.mixed : r.raw.separate - (r.peak.total + Math.max(0, r.grossRes * (1 - R.combinedCap / 100) - r.peak.res - r.peak.sh));
   const gOn = r.mixedOk && r.chosenKey === "mixed";
-  const garage = mRow({ cls: "c-garage", art: ART.garage, title: "One shared garage", on: gOn, locked: !r.hasNon,
-    text: !r.hasNon ? "Needs visitors, an office, a shop or another use next to the homes."
+  const open = !!state.measures.openToAll, pres = R.residentsPresence;
+  // Homes only: the residents' own peak sets the garage, but their absence by day frees spaces for others.
+  const low = pres ? Math.min(...pres) : null, lowAt = pres ? R.slots[pres.indexOf(low)].toLowerCase() : "";
+  const spare = pres ? Math.floor(r.privRes * (1 - low / 100)) : 0;
+  const homesOnly = !r.hasNon;
+  const garage = mRow({ cls: "c-garage", art: ART.garage, title: "One shared garage, open to the public", on: gOn || (homesOnly && open), locked: false,
+    text: homesOnly
+      ? (open
+        ? `With homes only, the garage is sized on the residents' own peak (${pres ? `${Math.max(...pres)}% present at night` : "at night"}), so opening it does not lower the requirement (${art(R.garage.art)}). ${spare ? `It does leave about <b>${fi(spare)} spaces free</b> in the ${esc(lowAt)} (${low}% of residents present)${R.altArt ? `: rent them to neighbours, offices or visitors, or offer them to another development as an alternative facility (${art(R.altArt)}). Residents must always find a space.` : ". Check with the municipality whether those spaces may be rented to others."}` : ""}`
+        : "With homes only, opening the garage to the public does not lower the requirement, but the spaces residents leave empty by day can be rented out. Add an office, a shop or another use in step 2 to share the spaces between uses and lower the requirement.")
       : `Uses peak at different times, so one garage open to all is sized on the busiest moment (${esc(R.slots[r.peak.i].toLowerCase())}). You commit to spaces that are not sold or assigned per home.`,
-    details: `${esc(R.garage.details)} See ${art(R.garage.art)}.`,
-    ctl: `<div class="levels" role="group" aria-label="Shared garage"><button type="button" data-garage="0" aria-pressed="${!state.measures.openToAll}" ${r.hasNon ? "" : "disabled"}>Off</button><button type="button" data-garage="1" aria-pressed="${!!state.measures.openToAll}" ${r.hasNon ? "" : "disabled"}>On</button></div>`,
+    details: `${esc(R.garage.details)} See ${art(R.garage.art)}. A new building can always open its garage to the public; the requirement only drops when uses with different peaks share it.`,
+    ctl: `<div class="levels" role="group" aria-label="Shared garage"><button type="button" data-garage="0" aria-pressed="${!open}">Off</button><button type="button" data-garage="1" aria-pressed="${open}">On</button></div>`,
     res: gOn ? `−${f1(Math.max(0, gCut))}` : "0" });
 
   const section = (title, note, rows) => `<div class="mcat"><div class="mcat-h"><h3>${title}</h3>${note ? `<span class="soft">${note}</span>` : ""}</div>${rows}</div>`;
@@ -615,17 +652,20 @@ function bindCards() {
 /* ---------- 4. Parking provision: spaces per type, area follows ---------- */
 function renderParking() {
   const pk = state.parking;
-  pk.spaces ||= {};
+  pk.spaces ||= {}; pk.m2 ||= {}; pk.mode ||= "spaces";
+  const byM2 = pk.mode === "m2";
   $("#parking").innerHTML = `
-    ${stepHead(4, "Parking provision", "Place the required car spaces by type. The area and the cost follow from the figures per space.")}
+    ${stepHead(4, "Parking provision", "Place the required car spaces by type, as a number of spaces or as m² of parking. The other follows from the m² per space.")}
+    <div class="seg" role="radiogroup" aria-label="Enter parking as">${[["spaces", "By car spaces"], ["m2", "By m² of parking"]].map(([v, l]) =>
+      `<label><input type="radio" name="pk-mode" value="${v}" ${pk.mode === v ? "checked" : ""}>${l}</label>`).join("")}</div>
     <div class="need" id="pk-need"></div>
     <div class="alloc" id="alloc" role="img" aria-label="Spaces placed per parking type"></div>
-    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Parking type</th><th class="n">Spaces</th><th class="n">m² per space</th><th class="n">Area</th><th class="n">€ per space</th><th class="n">Cost</th><th></th></tr></thead><tbody>
+    <div class="tbl-wrap"><table class="ptable"><thead><tr><th>Parking type</th><th class="n">Spaces</th><th class="n">m² per space</th><th class="n">${byM2 ? "Area (m²)" : "Area"}</th><th class="n">€ per space</th><th class="n">Cost</th><th></th></tr></thead><tbody>
       ${Object.entries(T).map(([k, t]) => `<tr data-tile="${k}">
         <td><span class="dot t-${k}"></span>${esc(t.label)}<div class="src">${t.freesPlot ? "Takes plot area" : "Garage floor"}</div></td>
-        <td class="n"><input type="number" min="0" step="1" data-sp="${k}" value="${esc(pk.spaces[k] ?? "")}" placeholder="0" aria-label="Spaces: ${esc(t.label)}"></td>
+        <td class="n">${byM2 ? `<span data-spn="${k}"></span>` : `<input type="number" min="0" step="1" data-sp="${k}" value="${esc(pk.spaces[k] ?? "")}" placeholder="0" aria-label="Spaces: ${esc(t.label)}">`}</td>
         <td class="n"><input type="number" min="0" step="1" data-area="${k}" value="${esc(pk.area[k])}" aria-label="m² per space: ${esc(t.label)}"></td>
-        <td class="n" data-pm2="${k}"></td>
+        <td class="n">${byM2 ? `<input type="number" min="0" step="10" data-m2="${k}" value="${esc(pk.m2[k] ?? "")}" placeholder="0" class="wide" aria-label="m² of parking: ${esc(t.label)}">` : `<span data-pm2="${k}"></span>`}</td>
         <td class="n"><input type="number" min="0" step="500" data-cost="${k}" value="${esc(pk.cost[k])}" class="wide" aria-label="€ per space: ${esc(t.label)}"></td>
         <td class="n" data-pcost="${k}"></td>
         <td class="n"><button type="button" class="btn small ghost" data-rest="${k}" title="Put the spaces still to place in this type">+ rest</button></td></tr>`).join("")}
@@ -643,14 +683,24 @@ function renderParking() {
       </tbody></table></div>
       <span>Carbon figures from a ${ext(UBC_URL, "UBC study of parking structures (2022)")}; for a half-sunken garage, the ${ext(SLO_URL, "Ljubljana garage comparison")}. Replace them with the project's own LCA once the VO is drawn.</span>`, "Where do the cost, area and carbon figures come from?")}`;
   const el = $("#parking");
+  // By m²: the spaces are the whole spaces that fit in the area.
+  const fromM2 = k => { const a = num(pk.area[k]); pk.spaces[k] = pk.m2[k] === "" || pk.m2[k] == null ? "" : String(a > 0 ? Math.floor(num(pk.m2[k]) / a + 1e-9) : 0); };
+  $$("input[name=pk-mode]", el).forEach(i => i.addEventListener("change", e => {
+    pk.mode = e.target.value;
+    if (pk.mode === "m2") Object.keys(T).forEach(k => { pk.m2[k] = num(pk.spaces[k]) ? String(Math.round(num(pk.spaces[k]) * num(pk.area[k]))) : ""; });
+    renderParking(); update();
+  }));
+  $$("[data-m2]", el).forEach(i => i.addEventListener("input", e => { const k = e.target.dataset.m2; pk.m2[k] = e.target.value; fromM2(k); update(); }));
   $$("[data-sp]", el).forEach(i => i.addEventListener("input", e => { pk.spaces[e.target.dataset.sp] = e.target.value; update(); }));
   $$("[data-cost]", el).forEach(i => i.addEventListener("input", e => { pk.cost[e.target.dataset.cost] = e.target.value; update(); }));
-  $$("[data-area]", el).forEach(i => i.addEventListener("input", e => { pk.area[e.target.dataset.area] = e.target.value; update(); }));
+  $$("[data-area]", el).forEach(i => i.addEventListener("input", e => { const k = e.target.dataset.area; pk.area[k] = e.target.value; if (pk.mode === "m2") fromM2(k); update(); }));
   $$("[data-co2]", el).forEach(i => i.addEventListener("input", e => { pk.co2[e.target.dataset.co2] = e.target.value; update(); }));
   $$("[data-rest]", el).forEach(b => b.addEventListener("click", () => {
     const k = b.dataset.rest, rest = lastResult ? lastResult.cost.toPlace : 0;
     pk.spaces[k] = String(Math.max(0, Math.round(num(pk.spaces[k]) + rest)));
-    $(`[data-sp="${k}"]`, el).value = pk.spaces[k]; update();
+    if (pk.mode === "m2") { pk.m2[k] = String(Math.round(num(pk.spaces[k]) * num(pk.area[k]))); $(`[data-m2="${k}"]`, el).value = pk.m2[k]; }
+    else $(`[data-sp="${k}"]`, el).value = pk.spaces[k];
+    update();
   }));
 }
 
@@ -666,7 +716,9 @@ function updateParking(r) {
   Object.keys(T).forEach(k => {
     const row = c.rows.find(x => x.key === k), n = row ? row.after : 0;
     $(`[data-tile="${k}"]`, el).classList.toggle("on", n > 0);
-    $(`[data-pm2="${k}"]`, el).textContent = n ? `${fi(n * num(state.parking.area[k]))} m²` : "–";
+    const pm2 = $(`[data-pm2="${k}"]`, el), spn = $(`[data-spn="${k}"]`, el);
+    if (pm2) pm2.textContent = n ? `${fi(n * num(state.parking.area[k]))} m²` : "–";
+    if (spn) { const m = num(state.parking.m2[k]), used = n * num(state.parking.area[k]); spn.innerHTML = m ? `${fi(n)}${m - used >= 1 ? `<div class="src">${fi(m - used)} m² left over</div>` : ""}` : "–"; }
     $(`[data-pcost="${k}"]`, el).textContent = n ? eurShort(n * num(state.parking.cost[k])) : "–";
     $(`[data-rest="${k}"]`, el).disabled = c.toPlace <= 0;
   });
@@ -682,15 +734,23 @@ function updateParking(r) {
     : "";
 }
 
-/* ---------- 5. Bicycle storage: required spaces by size category, against the area in the design ---------- */
+/* ---------- 5. Bicycle storage: required spaces by size category, against the storage in the design ---------- */
+const GENERIC_AISLES = [3.0, 2.5, 2.0, 1.8];
 function renderBikesShell() {
   const s = state.bikes;
+  s.mode ||= "m2";
+  const byM2 = s.mode !== "spaces";
   $("#bikes").innerHTML = `
-    ${stepHead(5, "Bicycle storage", "The bicycle spaces the rules require, split by size category, against the storage area in the design.")}
+    ${stepHead(5, "Bicycle storage", "The bicycle spaces the rules require, split by size category, against the storage in the design.")}
+    <div class="seg" role="radiogroup" aria-label="Enter the design as">${[["m2", "By m² of storage"], ["spaces", "By bicycle spaces"]].map(([v, l]) =>
+      `<label><input type="radio" name="bk-mode" value="${v}" ${s.mode === v ? "checked" : ""}>${l}</label>`).join("")}</div>
     <div class="bk-in">
       <label class="f">Bicycle spaces required<input type="number" id="bk-count" min="0" step="1" value="${esc(s.count)}"></label>
-      <label class="f">Dedicated bicycle storage in the design (m²)<input type="number" id="bk-design" min="0" step="1" value="${esc(s.design ?? "")}" placeholder="from the drawing"></label>
+      ${byM2
+        ? `<label class="f">Dedicated bicycle storage in the design (m²)<span class="with-btn"><input type="number" id="bk-design" min="0" step="1" value="${esc(s.design ?? "")}" placeholder="from the drawing"><button type="button" class="btn small ghost" id="bk-fit" title="Set the storage to the area the required spaces need">Fit to need</button></span></label>`
+        : `<label class="f">Bicycle spaces in the design<span class="with-btn"><input type="number" id="bk-dspaces" min="0" step="1" value="${esc(s.designSpaces ?? "")}" placeholder="from the drawing"><button type="button" class="btn small ghost" id="bk-fit" title="Set the spaces to the number required">Fit to need</button></span></label>`}
       <label class="f">Aisle width<select id="bk-aisle"></select></label>
+      <label class="f" id="bk-aisle-own"${s.aisleOwn ? "" : " hidden"}>Own aisle width (m)<input type="number" id="bk-aisle-v" min="1" max="5" step="0.1" value="${esc(s.aisle)}"></label>
     </div>
     <label class="check"><input type="checkbox" id="bk-tier" ${s.twoTier ? "checked" : ""}> Two-tier racks for the regular spaces (needs a free height of 2.9 m)</label>
     <p class="hint" id="bk-base"></p>
@@ -699,11 +759,27 @@ function renderBikesShell() {
       <tbody id="bk-rows"></tbody></table></div>
     ${more(`<span id="bk-note"></span>
       <span><b>How the area is estimated.</b> Each space takes its minimum width × (its length + half the aisle), with rows on both sides of the aisle. Two-tier racks halve the floor area of the regular spaces. Walls, columns, doors, ramps and charging points come on top, so treat the estimate as the minimum and the design area as the check.</span>
+      <span><b>Fit to need</b> fills in the minimum the required spaces take; the drawn storage still has to fit the routing and the quality rules.</span>
       <span>The shared cargo bikes from the measures get bays of 1.0 × 2.7 m.</span>`, "Rules and method")}`;
   const el = $("#bikes");
+  $$("input[name=bk-mode]", el).forEach(i => i.addEventListener("change", e => { s.mode = e.target.value; renderBikesShell(); update(); }));
   $("#bk-count", el).addEventListener("input", e => { s.count = e.target.value; update(); });
-  $("#bk-design", el).addEventListener("input", e => { s.design = e.target.value; update(); });
-  $("#bk-aisle", el).addEventListener("change", e => { s.aisle = e.target.value; update(); });
+  const d = $("#bk-design", el), ds = $("#bk-dspaces", el);
+  if (d) d.addEventListener("input", e => { s.design = e.target.value; update(); });
+  if (ds) ds.addEventListener("input", e => { s.designSpaces = e.target.value; update(); });
+  $("#bk-fit", el).addEventListener("click", () => {
+    if (!lastBikes) return;
+    if (byM2) { s.design = String(Math.ceil(lastBikes.need)); d.value = s.design; }
+    else { s.designSpaces = String(lastBikes.total); ds.value = s.designSpaces; }
+    update();
+  });
+  $("#bk-aisle", el).addEventListener("change", e => {
+    const own = e.target.value === "own";
+    s.aisleOwn = own;
+    $("#bk-aisle-own", el).hidden = !own;
+    if (!own) { s.aisle = e.target.value; update(); } else $("#bk-aisle-v", el).focus();
+  });
+  $("#bk-aisle-v", el).addEventListener("input", e => { s.aisle = e.target.value; update(); });
   $("#bk-tier", el).addEventListener("change", e => { s.twoTier = e.target.checked; update(); });
 }
 
@@ -712,74 +788,29 @@ function updateBikes(bk) {
   lastBikes = bk;
   const el = $("#bikes"), s = state.bikes;
   $("#bk-count", el).placeholder = fi(bk.base);
-  const aisles = R.bikeAisle || [3.0, 2.1];
-  $("#bk-aisle", el).innerHTML = aisles.map((a, i) => `<option value="${a}" ${Math.abs(bk.aisle - a) < 1e-9 ? "selected" : ""}>${a.toFixed(1)} m${i ? " (with the municipality's consent)" : ""}</option>`).join("");
-  $("#bk-base", el).innerHTML = bk.normBased
+  const ruled = !!R.bikeAisle, aisles = R.bikeAisle || GENERIC_AISLES;
+  const isStd = aisles.some(a => Math.abs(bk.aisle - a) < 1e-9);
+  const ownOpen = !!s.aisleOwn || !isStd;
+  $("#bk-aisle", el).innerHTML = aisles.map((a, i) => `<option value="${a}" ${isStd && !ownOpen && Math.abs(bk.aisle - a) < 1e-9 ? "selected" : ""}>${a.toFixed(1)} m${ruled ? (i ? " (with the municipality's consent)" : " (the rule)") : ""}</option>`).join("")
+    + `<option value="own" ${!isStd || ownOpen ? "selected" : ""}>Other width…</option>`;
+  $("#bk-aisle-own", el).hidden = !ownOpen;
+  $("#bk-base", el).innerHTML = (bk.normBased
     ? `From the norm: ${fi(bk.base)} spaces (Tabel 6${lastResult.extraBikes ? `, plus ${fi(lastResult.extraBikes)} extra for the bicycle discount` : ""}). Leave the field empty to use it.`
-    : `${esc(R.municipality)} has no bicycle norm in these rules: ${fi(bk.base)} assumed (2 per home). Enter the real number.`;
+    : `${esc(R.municipality)} has no bicycle norm in these rules: ${fi(bk.base)} assumed (2 per home). Enter the real number.`)
+    + (ruled ? ` Aisle width: ${esc(R.municipality)}'s rule (${art(R.bikeAisleArt || 22)}).` : ` ${esc(R.municipality)} sets no aisle width in these rules: pick the width of the rack system.`);
+  const short = bk.bySpaces ? bk.total - bk.designSpaces : bk.need - bk.design;
   const status = !bk.count ? chip("mute", "No bicycles required yet")
-    : !bk.design ? chip("warn", "Enter the area from the design")
-    : bk.ok ? chip("ok", `Enough: ${fi(bk.design - bk.need)} m² to spare`) : chip("no", `${fi(bk.need - bk.design)} m² short`);
-  $("#bk-need", el).innerHTML = `<div><span class="k">Storage needed (estimate)</span><span class="v">${fi(bk.need)} m²</span>
-    <span class="s">${fi(bk.count)} bicycle spaces${bk.cargo ? ` + ${fi(bk.cargo)} shared cargo bikes` : ""} · aisle ${bk.aisle.toFixed(1)} m${bk.twoTier ? " · two-tier regular racks" : ""}${bk.design ? ` · in the design: ${fi(bk.design)} m²` : ""}${lastResult.nHomes ? ` · ${f1(bk.need / lastResult.nHomes)} m² per home` : ""}</span></div>
+    : bk.ok == null ? chip("warn", bk.bySpaces ? "Enter the spaces from the design" : "Enter the area from the design")
+    : bk.ok ? chip("ok", bk.bySpaces ? `Enough: ${fi(Math.max(0, -short))} spaces to spare` : `Enough: ${fi(Math.max(0, -short))} m² to spare`)
+    : chip("no", bk.bySpaces ? `${fi(short)} spaces short` : `${fi(short)} m² short`);
+  $("#bk-need", el).innerHTML = `<div><span class="k">${bk.bySpaces ? "Spaces needed" : "Storage needed (estimate)"}</span><span class="v">${bk.bySpaces ? `${fi(bk.total)} spaces` : `${fi(bk.need)} m²`}</span>
+    <span class="s">${fi(bk.count)} bicycle spaces${bk.cargo ? ` + ${fi(bk.cargo)} shared cargo bikes` : ""} · aisle ${bk.aisle.toFixed(1)} m${bk.twoTier ? " · two-tier regular racks" : ""}${bk.bySpaces ? ` · about ${fi(bk.need)} m² of storage` : ""}${!bk.bySpaces && bk.design ? ` · in the design: ${fi(bk.design)} m²` : ""}${bk.bySpaces && bk.designSpaces ? ` · in the design: ${fi(bk.designSpaces)} spaces` : ""}${lastResult.nHomes ? ` · ${f1(bk.need / lastResult.nHomes)} m² per home` : ""}</span></div>
     <div>${status}</div>`;
   $("#bk-rows", el).innerHTML = bk.rows.map(x => `<tr><td>${esc(x.label)}</td><td class="n">${Math.round(x.share * 100)}%</td><td class="n">${fi(x.n)}</td>
       <td class="n">${x.w.toFixed(1)} × ${x.l.toFixed(1)} m</td><td class="n">${x.m2.toFixed(2)}</td><td class="n">${fi(x.area)} m²</td></tr>`).join("")
     + (bk.cargo ? `<tr><td>Shared cargo bikes (from the measures)</td><td></td><td class="n">${fi(bk.cargo)}</td><td class="n">1.0 × 2.7 m</td><td class="n">${bk.cargoEach.toFixed(2)}</td><td class="n">${fi(bk.cargoArea)} m²</td></tr>` : "")
     + `<tr class="total"><td>Total</td><td></td><td class="n">${fi(bk.count + bk.cargo)}</td><td></td><td></td><td class="n">${fi(bk.need)} m²</td></tr>`;
-  $("#bk-note", el).textContent = R.bikeRuleNote;
-}
-
-/* ---------- 6. Shared-mobility business case ---------- */
-let bizKey = "";
-function renderBusinessShell() {
-  const s = state.biz;
-  $("#business").innerHTML = `
-    ${stepHead(6, "Business case for shared mobility", "What the shared vehicles may cost before they cost more than the parking they replace.")}
-    <div class="inline">
-      <label class="f" style="max-width:170px">Contract term (years)<input type="number" id="bz-years" min="1" max="30" step="1" value="${esc(s.years)}" placeholder="${R.contractYears}"></label>
-      <label class="f" style="max-width:170px">Discount rate (%)<input type="number" id="bz-rate" min="0" max="15" step="0.5" value="${esc(s.rate)}"></label>
-    </div>
-    <div id="bz-quotes"></div>
-    <div class="kv" id="bz-kv"></div>
-    <div id="bz-text"></div>
-    ${more(`<span><b>Break-even</b> = parking cost avoided ÷ (vehicles × months of the contract). Parking cost avoided counts only the spaces these vehicles replace, minus their own spaces, at the average cost of a removed space from step 4; the location bonus and the shared garage are left out. Below this price per vehicle per month, the shared vehicles cost the developer less than the spaces they replace. With a discount rate, the months are discounted (present value of €1 a month).</span>
-      <span><b>No developer price is published.</b> Operators price per project (vehicles, guaranteed use, who pays the parking space). Ask two or three operators for a quote and enter it per vehicle per month.</span>
-      <span><b>What residents pay on top</b>, as a reference: about €0 to €25 a month subscription, €3 to €5 an hour and €0.30 to €0.50 per km (prices quoted by ${ext("https://raad.ridderkerk.nl/Documenten/bijlage/Antwoord-CDA-Nota-Parkeernormen-2024.pdf", "Ridderkerk, 2024")}).</span>
-      <span>It is construction cost only; it leaves out land value, maintenance and the extra sellable area.</span>`)}`;
-  const el = $("#business");
-  $("#bz-years", el).addEventListener("input", e => { s.years = e.target.value; update(); });
-  $("#bz-rate", el).addEventListener("input", e => { s.rate = e.target.value; update(); });
-  bizKey = "";
-}
-
-function updateBusiness(r, biz) {
-  const s = state.biz, el = $("#business");
-  const key = JSON.stringify([R.id, biz.units.map(u => u.id), biz.app > 0 || r.measuresOut.some(m => m.pct > 0 && m.m.app)]);
-  if (key !== bizKey) {
-    bizKey = key;
-    const appOn = r.measuresOut.some(m => m.pct > 0 && m.m.app);
-    $("#bz-quotes", el).innerHTML = biz.units.length || appOn ? `<div class="tbl-wrap"><table><thead><tr><th>Operator quote</th><th class="n">€ per month</th></tr></thead><tbody>
-      ${biz.units.map(u => `<tr><td>${esc(u.label)} (per vehicle)</td><td class="n"><input type="number" min="0" step="10" data-quote="${u.id}" value="${esc(s.quotes[u.id] ?? "")}" placeholder="quote" style="width:110px" aria-label="Quote ${esc(u.label)}"></td></tr>`).join("")}
-      ${appOn ? `<tr><td>Resident app (MaaS), whole project</td><td class="n"><input type="number" min="0" step="10" id="bz-app" value="${esc(s.appQuote)}" placeholder="quote" style="width:110px" aria-label="Quote resident app"></td></tr>` : ""}
-      </tbody></table></div>` : "";
-    $$("[data-quote]", el).forEach(i => i.addEventListener("input", e => { s.quotes[e.target.dataset.quote] = e.target.value; update(); }));
-    const app = $("#bz-app", el); if (app) app.addEventListener("input", e => { s.appQuote = e.target.value; update(); });
-  }
-  if (!biz.vehicles) {
-    $("#bz-kv", el).innerHTML = "";
-    $("#bz-text", el).innerHTML = `<p class="hint">Apply a shared-car or cargo-bike measure to see the business case.</p>`;
-    return;
-  }
-  $("#bz-kv", el).innerHTML = `
-    <div><span class="k">Parking cost avoided</span><span class="v">${eurShort(biz.saved)}</span><span class="s">${f1(biz.spaces)} spaces × ${eur(biz.perSpace)}</span></div>
-    <div><span class="k">Shared vehicles</span><span class="v">${biz.vehicles}</span><span class="s">for ${biz.years} years</span></div>
-    <div><span class="k">Break-even</span><span class="v">${eur(biz.breakEven)}</span><span class="s">per vehicle per month</span></div>
-    ${biz.quoted ? `<div><span class="k">Net result</span><span class="v">${biz.net >= 0 ? "" : "−"}${eurShort(Math.abs(biz.net))}</span><span class="s">${biz.net >= 0 ? "saved after the contracts" : "the contracts cost more"}</span></div>
-    <div><span class="k">Per home</span><span class="v">${eur(biz.perHome)}</span><span class="s">per month, if passed on</span></div>` : ""}`;
-  $("#bz-text", el).innerHTML = biz.quoted
-    ? `<p>At the quoted prices the contracts cost ${eur(biz.monthly)} a month, ${eur(biz.contractPV)} over ${biz.years} years${biz.rate ? ` (present value at ${f1(biz.rate)}%)` : ""}. ${biz.net >= 0 ? `The parking saved covers this with ${eur(biz.net)} to spare.` : `That is ${eur(-biz.net)} more than the parking saved.`}</p>`
-    : `<p>If an operator charges less than <b>${eur(biz.breakEven)} per vehicle per month</b> over ${biz.years} years, the shared vehicles cost less than the ${f1(biz.spaces)} car spaces they replace (net of their own spaces). Enter operator quotes above to see the net result.</p>`;
+  $("#bk-note", el).textContent = R.bikeRuleNote || "";
 }
 
 /* ---------- Outcome ---------- */
@@ -800,6 +831,7 @@ function checks(r) {
   return out;
 }
 
+// Waterfall in columns: the baseline, each measure taking spaces off, and the new required spaces.
 function waterfall(r) {
   const credit = r.streetCredit + r.onSite, rows = [];
   let cur = r.raw.baseline;
@@ -812,15 +844,22 @@ function waterfall(r) {
   const add = (label, v) => { if (v <= 1e-6) return; rows.push({ label, from: cur, to: cur + v, kind: "add", n: "+" + f1(v) }); cur += v; };
   cut("Location bonus", (r.grossRes + r.grossVisit + r.grossNon) * r.transit / 100);
   r.measuresOut.forEach(x => cut(x.m.label, x.replaced));
-  add("Spaces for shared cars", r.measuresOut.reduce((a, x) => a + x.added, 0)); // Rotterdam keeps them inside the reduced requirement
+  add("Spaces for shared cars", r.measuresOut.reduce((a, x) => a + x.added, 0));
   if (r.chosenKey === "mixed") { const d = r.raw.separate - r.raw.mixed; if (d >= 0) cut("One shared garage", d); else add("Shared garage, cap floor", -d); }
   const final = r.build[r.chosenKey];
-  rows.push({ label: "Required spaces", from: 0, to: final, kind: "final", n: fi(final) });
-  const max = Math.max(...rows.map(x => x.to), 1), pc = x => (x / max * 100).toFixed(2) + "%";
-  return `<div class="wf" role="img" aria-label="From ${fi(r.build.baseline)} baseline required spaces to ${fi(final)} required spaces">${rows.map(x =>
-    `<div class="wf-row"><span>${esc(x.label)}</span><div class="wf-track"><span class="wf-bar ${x.kind}" style="left:${pc(x.from)};width:${pc(Math.max(x.to - x.from, 0))}"></span></div><span class="n">${x.n}</span></div>`).join("")}</div>`;
+  if (Math.abs(final - cur) >= 0.05) rows.push({ label: "Rounding", from: Math.min(cur, final), to: Math.max(cur, final), kind: final > cur ? "add" : "cut", n: (final > cur ? "+" : "−") + f1(Math.abs(final - cur)) });
+  rows.push({ label: "New required spaces", from: 0, to: final, kind: "final", n: fi(final) });
+  const max = Math.max(...rows.map(x => x.to), 1), pc = v => (v / max * 100).toFixed(2) + "%";
+  const removed = r.build.baseline - final;
+  return `<p class="wf-sum"><b>${fi(r.build.baseline)}</b> baseline ${removed >= 0 ? "−" : "+"} <b>${fi(Math.abs(removed))}</b> by location and measures = <b class="accent">${fi(final)}</b> new required spaces</p>
+    <div class="wfv" role="img" aria-label="From ${fi(r.build.baseline)} baseline required spaces to ${fi(final)} new required spaces">${rows.map((x, i) => {
+      const next = rows[i + 1], link = next && x.kind !== "final" ? (x.kind === "add" ? x.to : x.kind === "cut" ? x.from : x.to) : null;
+      return `<div class="wfc ${x.kind}"><div class="wft">
+        ${link != null ? `<span class="wfl" style="bottom:${pc(link)}"></span>` : ""}
+        <span class="wfb" style="bottom:${pc(x.from)};height:${pc(Math.max(x.to - x.from, max * 0.004))}"></span>
+        <b class="wfn" style="bottom:${pc(x.to)}">${x.n}</b></div>
+        <div class="wfx">${esc(x.label)}</div></div>`; }).join("")}</div>`;
 }
-
 function renderOutcome(r, co) {
   const loc = state.loc;
   const maxBar = Math.max(r.raw.separate, ...r.slots.map(s => s.total), 1), w = x => (x / maxBar * 100).toFixed(2) + "%";
@@ -834,7 +873,7 @@ function renderOutcome(r, co) {
       <div>
         <h3>How the measures remove spaces</h3>
         ${waterfall(r)}
-        <div class="legend"><span><i style="background:var(--sand)"></i>Total</span><span><i style="background:var(--coral)"></i>Removed by a measure</span><span><i style="background:var(--leaf)"></i>Added back</span><span><i style="background:var(--accent)"></i>Required</span></div>
+        <div class="legend"><span><i style="background:var(--sand)"></i>Baseline</span><span><i style="background:var(--coral)"></i>Removed by a measure</span><span><i style="background:var(--leaf)"></i>Added back</span><span><i style="background:var(--accent)"></i>New required</span></div>
         ${more(`Start from the baseline required spaces (the full norm of the ${link(null, esc(R.policy))}). Each applied measure removes spaces. Shared cars still need spaces of their own, so those are added back. With one shared garage, the busiest moment of the day sets the size. The total is ${esc(R.roundNote)}.`)}
         ${r.hasNon ? `<h3>Spaces in use through the day</h3>
           <div class="bars">${r.slots.map(s => { const off = officeIdx.reduce((a, i) => a + s.parts[i], 0), oth = s.non - off, rv = s.res + s.visit;
@@ -873,12 +912,19 @@ function renderOutcome(r, co) {
         </div>
         ${more(`EV charging follows the Bbl (since 29 May 2026) on the spaces built, split by use, and is indicative (${ext(N.ev.url, "RVO")}). Bicycle norms for the other uses are not in this pilot.`)}
         <h3>Check before advising</h3>
-        <ul class="checks">${checks(r).map(([k, t, n]) => `<li><a href="${n == null ? R.url : R.article(n)}" target="_blank" rel="noopener">
-          ${chip(k, k === "ok" ? "OK" : k === "no" ? "Issue" : "Check")}<span>${esc(t)}</span><span class="art">${esc(artLabel(n))} ↗</span></a></li>`).join("")}</ul>
+        ${(() => { const list = checks(r), open = list.filter(([k, t]) => k !== "ok" && !state.checked[t]).length;
+          return `<p class="hint">${open ? `${open} to check. Tick each one off once you have checked it.` : "Everything checked."}</p>
+        <ul class="checks">${list.map(([k, t, n]) => { const done = k !== "ok" && !!state.checked[t];
+          return `<li class="${done ? "done" : ""}"><span class="row">${done ? chip("ok", "Checked") : chip(k, k === "ok" ? "OK" : k === "no" ? "Issue" : "Check")}<span>${esc(t)}</span>
+            <a class="art" href="${n == null ? R.url : R.article(n)}" target="_blank" rel="noopener">${esc(artLabel(n))} ↗</a>
+            ${k !== "ok" ? `<button type="button" class="btn small ${done ? "ghost" : ""}" data-check="${esc(t)}" aria-pressed="${done}">${done ? "Undo" : "Mark checked"}</button>` : ""}</span></li>`; }).join("")}</ul>`; })()}
       </div>
     </div>`;
   const cp = $("#co-price");
   if (cp) cp.addEventListener("change", e => { state.carbon.shadowPrice = num(e.target.value); update(); });
+  $$("[data-check]", $("#outcome")).forEach(b => b.addEventListener("click", () => {
+    const t = b.dataset.check; if (state.checked[t]) delete state.checked[t]; else state.checked[t] = true; update();
+  }));
 }
 
 function renderScore(r) {
@@ -922,7 +968,7 @@ function renderMethod() {
       <tr><td>Train, metro, tram and bus stops; amenities</td><td>OpenStreetMap via ${ext("https://openfreemap.org/", "OpenFreeMap")} vector tiles</td><td>Points of interest near the plot, straight-line distance or inside the reach areas</td></tr>
       <tr><td>Paid or permit parking, garages</td><td>${ext("https://opendata.rdw.nl/", "RDW Open Data Parkeren")}</td><td>Point inside an active paid or permit area of the municipality</td></tr>
       <tr><td>Cars per household</td><td>${ext("https://www.pdok.nl/", "CBS Kerncijfers wijken en buurten 2024")} via PDOK</td><td>Neighbourhood (buurt) of the address</td></tr>
-      <tr><td>Parking area, policy areas</td><td>${link(R.zoneMap, `${esc(R.municipality)} area map (${R.artLabel(R.zoneMap)})`)}</td><td>You confirm it: no open data exists for the borders</td></tr>
+      <tr><td>Parking area, policy areas</td><td>${link(R.zoneMap, `${esc(R.municipality)} area map (${R.artLabel(R.zoneMap)})`)}</td><td>${R.zoneData ? "Read from the zone layer; the Centrum subarea traced from the policy map (about 50 m). You confirm it near a border." : "You confirm it: no open data exists for the borders"}</td></tr>
       <tr><td>Norms, reductions, presence</td><td>${link(null, esc(R.policy))}</td><td>Municipal rules</td></tr>
       <tr><td>Walking and cycling reach</td><td>Valhalla route planner (FOSSGIS), OpenStreetMap</td><td>Isochrones at 5 and 15 km/h, editable</td></tr>
       <tr><td>EV charging</td><td>${ext(N.ev.url, "RVO")} (Bbl)</td><td>On the spaces built</td></tr>
@@ -943,7 +989,6 @@ function renderMethod() {
       <li>One shared garage: the highest total over the moments of the day in the rules, only with spaces open to all users.</li>
       <li>Netting: the last legal use at the new busiest moment, plus existing spaces that stay, are subtracted. Then the total is rounded by the municipal rule.</li>
       <li>Cost, m² and CO₂: the spaces are split over the parking types; removed spaces come off the most expensive type first, or evenly.</li>
-      <li>Business case: parking cost avoided ÷ (vehicles × months), optionally discounted, against operator quotes.</li>
     </ol></div>
     <div class="board"><h2>Not in this pilot</h2><ul class="plain">
       <li>Area maps as data (ask the municipalities for the maps as GIS); rules for more municipalities.</li>
@@ -1164,17 +1209,37 @@ function renderTodShell() {
   $("#tod-reach", el).addEventListener("click", async () => { $("#tod-status").textContent = "Computing… this takes up to a minute."; await computeReach(); $("#tod-status").textContent = state.reach ? "" : "Pick a location first, or try again."; });
 }
 
+// Node-place chart: the five situations as coloured areas, the site without and with the project,
+// and next to it every ingredient of both values, so a change in the inputs shows where it lands.
 function npChart(np) {
-  const S = 220, x = v => 30 + v * (S - 40), y = v => S - 30 - v * (S - 40);
-  return `<svg viewBox="0 0 ${S} ${S}" class="np" role="img" aria-label="Node value ${np.node.toFixed(2)}, place value ${np.place.toFixed(2)}">
-    <path d="M${x(0)} ${y(0.2)}L${x(0.8)} ${y(1)}L${x(1)} ${y(1)}L${x(1)} ${y(0.8)}L${x(0.2)} ${y(0)}L${x(0)} ${y(0)}z" fill="var(--mint-soft)" stroke="none"/>
-    <rect x="${x(0)}" y="${y(1)}" width="${S - 40}" height="${S - 40}" fill="none" stroke="var(--border-strong)" stroke-width="1"/>
-    <text x="${x(0.5)}" y="${S - 6}" text-anchor="middle" font-size="11" fill="var(--muted)">Place value →</text>
-    <text x="10" y="${y(0.5)}" text-anchor="middle" font-size="11" fill="var(--muted)" transform="rotate(-90 10 ${y(0.5)})">Node value →</text>
-    <text x="${x(0.5)}" y="${y(0.52)}" text-anchor="middle" font-size="10" fill="var(--faint)" transform="rotate(-45 ${x(0.5)} ${y(0.52)})">balance</text>
-    <circle cx="${x(np.place)}" cy="${y(np.node)}" r="8" fill="var(--accent)" stroke="var(--surface)" stroke-width="3"/></svg>`;
+  const S = 300, P = 34, U = S - P - 10, x = v => P + v * U, y = v => S - P - v * U;
+  const poly = (pts, cls) => `<path class="${cls}" d="${pts.map(([a, b], i) => `${i ? "L" : "M"}${x(a).toFixed(1)} ${y(b).toFixed(1)}`).join("")}z"/>`;
+  const label = (a, b, t, rot) => `<text x="${x(a)}" y="${y(b)}" text-anchor="middle" class="np-lab"${rot ? ` transform="rotate(-45 ${x(a)} ${y(b)})"` : ""}>${t}</text>`;
+  const moved = np.placeBefore != null && Math.abs(np.place - np.placeBefore) > 0.005;
+  const ax = x(np.placeBefore ?? np.place), bx = x(np.place), py = y(np.node);
+  const chart = `<svg viewBox="0 0 ${S} ${S}" class="np" role="img" aria-label="Node value ${np.node.toFixed(2)}, place value ${np.place.toFixed(2)}: ${np.kind}">
+    ${poly([[0, 0.2], [0.8, 1], [0, 1]], "np-node")}${poly([[0.2, 0], [1, 0], [1, 0.8]], "np-place")}
+    ${poly([[0, 0], [0.2, 0], [1, 0.8], [1, 1], [0.8, 1], [0, 0.2]], "np-bal")}
+    ${poly([[0, 0], [0.35, 0], [0.35, 0.35], [0, 0.35]], "np-dep")}${poly([[0.8, 0.8], [1, 0.8], [1, 1], [0.8, 1]], "np-str")}
+    <rect x="${x(0)}" y="${y(1)}" width="${U}" height="${U}" fill="none" stroke="var(--border-strong)"/>
+    ${label(0.2, 0.75, "Strong node")}${label(0.8, 0.22, "Strong place")}${label(0.55, 0.52, "Balanced", true)}
+    ${label(0.175, 0.15, "Dependence")}${label(0.9, 0.91, "Stress")}
+    ${[0, 0.5, 1].map(v => `<text x="${x(v)}" y="${S - P + 14}" text-anchor="middle" class="np-tick">${v}</text><text x="${P - 6}" y="${y(v) + 4}" text-anchor="end" class="np-tick">${v}</text>`).join("")}
+    <text x="${x(0.5)}" y="${S - 4}" text-anchor="middle" class="np-axis">Place value →</text>
+    <text x="10" y="${y(0.5)}" text-anchor="middle" class="np-axis" transform="rotate(-90 10 ${y(0.5)})">Node value →</text>
+    ${moved ? `<circle cx="${ax}" cy="${py}" r="6" fill="var(--surface)" stroke="var(--muted)" stroke-width="2" stroke-dasharray="2 2"/>
+      <line x1="${ax}" y1="${py}" x2="${bx + (bx > ax ? -9 : 9)}" y2="${py}" stroke="var(--ink)" stroke-width="1.5" marker-end="url(#np-arrow)"/>` : ""}
+    <defs><marker id="np-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker></defs>
+    <circle cx="${bx}" cy="${py}" r="8" fill="var(--accent)" stroke="var(--surface)" stroke-width="3"/></svg>`;
+  const part = x => `<li><span class="np-pl">${esc(x.label)}${x.project ? ` <span class="chip info">project</span>` : ""}</span>
+    <span class="np-pb"><i style="width:${(x.v * 100).toFixed(1)}%"></i></span><span class="np-pv">${esc(x.raw)}</span></li>`;
+  return `<div class="np-wrap">${chart}
+    <div class="np-parts">
+      <h4>Node ${np.node.toFixed(2)} <span class="soft">transit, set by the location</span></h4><ul>${np.nodeParts.map(part).join("")}</ul>
+      <h4>Place ${np.place.toFixed(2)} <span class="soft">${moved ? `${np.placeBefore.toFixed(2)} without the project` : "activity"}</span></h4><ul>${np.placeParts.map(part).join("")}</ul>${np.noPlot ? `<p class="hint"><span class="chip warn">No plot yet</span> The project parts (residents per ha and floor area ratio) need the plot: pick the cadastral parcels or draw the outline in step 1. With a single point the chart shows the location only and does not move with the homes.</p>` : ""}
+      <p class="hint">Each value is the average of its bars. The parts marked <b>project</b> change with the homes, the floor area and the plot in step 2: the open circle is the site without them, the arrow shows where the project moves it. Each bar is full at the value after "of".</p>
+    </div></div>`;
 }
-
 let todCtx = null;
 // TOD, node-place, green and measures for one set of inputs (st is the state or a scenario on the same location).
 function todEval(st, r, bk) {
@@ -1216,7 +1281,7 @@ function renderTod(r, bk) {
       <li><b>Strong place, weak node:</b> busy area, poor transit. Car use stays high unless shared mobility and cycling fill the gap.</li>
       <li><b>Stress:</b> both very high; space is under pressure, so parking on the plot is costly.</li>
       <li><b>Dependence:</b> both low; residents depend on the car, so a strong parking reduction is hard to defend.</li></ul>
-      <span>Method, after Bertolini (1999). Node value: rapid transit within 1 km, number and kinds of rail, metro and tram stops within 800 m, train stations by bike. Place value: daily needs on foot, address density around (CBS) and residents per ha on the plot against ${UN_HABITAT_RES_HA}. Both run from 0 to 1. This is a simplified index, not a provincial node model.</span>`, "What do the positions mean?")}`
+      <span>Method, after Bertolini (1999). Node value: rapid transit within 1 km, number and kinds of rail, metro and tram stops within 800 m, train stations by bike. Place value: daily needs on foot, address density around (CBS), residents per ha on the plot against ${UN_HABITAT_RES_HA} and the floor area ratio (FSI) on the plot against 2.5. Both run from 0 to 1. This is a simplified index, not a provincial node model.</span>`, "What do the positions mean?")}`
     : `${npIntro}<p class="hint">Compute the walking and cycling reach first (button above).</p>`;
   $("#tod-green").innerHTML = `<ul class="checks">${gc.items.map(g => `<li><span class="row">${chip(g.ok == null ? "mute" : g.ok ? "ok" : "warn", g.ok == null ? "Open" : g.ok ? "OK" : "Improve")}<span><b>${esc(g.label)}</b><br>${esc(g.text)}</span></span></li>`).join("")}</ul>
     ${gc.parks.length ? more(`<div class="tbl-wrap"><table><thead><tr><th>Green space</th><th class="n">ha</th><th class="n">Distance</th></tr></thead><tbody>
@@ -1234,19 +1299,18 @@ function update() {
   const r = compute(R, N, T, state.project, state.loc, state.measures, state.parking);
   lastResult = r;
   const bk = lastBikes = bikes(r, R, state.bikes);
-  const biz = business(r, R, state.biz);
   const co = carbon(r, state.project, state.carbon);
-  renderScore(r); updateProjectLines(r); renderCards(r); updateParking(r); updateBikes(bk); updateBusiness(r, biz); renderOutcome(r, co);
+  renderScore(r); updateProjectLines(r); renderCards(r); updateParking(r); updateBikes(bk); renderOutcome(r, co);
   const tctx = renderTod(r, bk);
-  const ctx = { R, T, N, biz, bk, co, ...tctx, scen: scenarios.length ? scenarioTable() : null };
+  const ctx = { R, T, N, bk, co, ...tctx, scen: scenarios.length ? scenarioTable() : null };
   renderReport($("#report"), r, state, ctx);
   renderPlan($("#plan"), r, state, ctx);
 }
 
 /* ---------- Scenarios: save the design, compare on the same location ---------- */
-// A scenario keeps the design inputs (project, measures, parking, bikes, business case, carbon, TOD inputs).
+// A scenario keeps the design inputs (project, measures, parking, bikes, carbon, TOD inputs).
 // The location, plot and reach stay those of the current scan, so every scenario is scored on the same site.
-const SCEN_KEYS = ["project", "measures", "parking", "biz", "bikes", "carbon", "tod"];
+const SCEN_KEYS = ["project", "measures", "parking", "bikes", "carbon", "tod"];
 const SCEN_STORE = "pqs-scenarios-v1";
 let scenarios = [];
 try { scenarios = JSON.parse(localStorage.getItem(SCEN_STORE) || "[]"); if (!Array.isArray(scenarios)) scenarios = []; } catch { scenarios = []; }
@@ -1258,8 +1322,8 @@ function snapshot() { return Object.fromEntries(SCEN_KEYS.map(k => [k, structure
 function evalDesign(snap) {
   const st = { ...state, ...structuredClone(snap), loc: state.loc, reach: state.reach };
   const r = compute(R, N, T, st.project, st.loc, st.measures, st.parking);
-  const bk = bikes(r, R, st.bikes), biz = business(r, R, st.biz), co = carbon(r, st.project, st.carbon);
-  return { r, bk, biz, co, ...todEval(st, r, bk) };
+  const bk = bikes(r, R, st.bikes), co = carbon(r, st.project, st.carbon);
+  return { r, bk, co, ...todEval(st, r, bk) };
 }
 
 // Rows of the comparison: label, value for display, number to rank (null = no ranking), better = "low" | "high".
@@ -1273,8 +1337,7 @@ const SCEN_ROWS = [
   ["Construction cost saved", e => eurShort(e.r.cost.saved), e => e.r.cost.saved, "high"],
   ["Embodied carbon avoided (t CO₂e)", e => f1(e.co.kg / 1000), e => Math.round(e.co.kg / 100), "high"],
   ["Bicycle spaces", e => fi(e.bk.count), e => e.bk.count, "high"],
-  ["Shared vehicles", e => fi(e.biz.vehicles || 0), null],
-  ["Break-even per shared vehicle per month", e => e.biz.vehicles ? eur(e.biz.breakEven) : "–", null],
+  ["Shared cars", e => fi(e.r.sharedCars || 0), null],
   ["EV charging points (indicative)", e => fi(e.r.ev.cp), null],
   ["ITDP TOD score (of 100)", e => String(e.tod.total), e => e.tod.total, "high"],
   ["ITDP band", e => e.tod.req === false ? "No band" : e.tod.low || "Below Bronze", null],
@@ -1311,7 +1374,7 @@ function renderScenarios() {
         <button type="button" class="btn" id="scen-save">Save the current scan as a scenario</button>
         <span class="soft" id="scen-msg" aria-live="polite"></span>
       </div>
-      ${more(`<span>A scenario keeps the design inputs: homes and other uses, measures, parking type and costs, bicycle storage, business case, carbon price and the TOD scorecard inputs. The address, plot and reach are not part of it.</span>
+      ${more(`<span>A scenario keeps the design inputs: homes and other uses, measures, parking type and costs, bicycle storage, carbon price and the TOD scorecard inputs. The address, plot and reach are not part of it.</span>
         <span>Load puts a scenario back into the scan and replaces what is there; save the current scan first if you want to keep it.</span>
         <span>Scenarios are kept in this browser only. Use "Copy comparison as text" to share them; the SO report lists them too.</span>`, "What a scenario keeps")}
     </section>
@@ -1335,7 +1398,7 @@ function renderScenarios() {
     const s = scenarios.find(x => x.id === b.dataset.sload); if (!s) return;
     // Replace in place, so listeners that hold these objects keep working.
     SCEN_KEYS.forEach(k => { const v = structuredClone(s.snap[k]); if (v && typeof v === "object" && !Array.isArray(v)) { Object.keys(state[k]).forEach(x => delete state[k][x]); Object.assign(state[k], v); } else state[k] = v; });
-    renderProject(); renderParking(); renderBikesShell(); renderBusinessShell(); renderTodShell(); update(); renderScenarios();
+    renderProject(); renderParking(); renderBikesShell(); renderTodShell(); update(); renderScenarios();
     $("#scen-msg").textContent = `Loaded "${s.name}" into the scan.`;
   }));
   const cp = $("#scen-copy", el);
@@ -1519,5 +1582,5 @@ const copyButton = (btn, msgId, el, toText, what) => $(btn).addEventListener("cl
 copyButton("#copy-report", "#copy-msg", "#report", reportText, "Report");
 copyButton("#copy-plan", "#plan-msg", "#plan", planText, "Mobility plan");
 
-renderLocationShell(); renderDrawingShell(); renderFacts(); renderProject(); renderParking(); renderBikesShell(); renderBusinessShell(); renderRules(); renderMethod(); renderReachShell(); renderTodShell(); bindCards();
+renderLocationShell(); renderDrawingShell(); renderFacts(); renderProject(); renderParking(); renderBikesShell(); renderRules(); renderMethod(); renderReachShell(); renderTodShell(); bindCards();
 update();

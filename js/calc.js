@@ -176,26 +176,6 @@ export function carbon(r, project, opts = {}) {
   return { kg, mpg, bvo, price, carsNotOwned, userKg: SHARED_USER_KG.map(x => x * carsNotOwned) };
 }
 
-// Shared-mobility business case: what the measures may cost before they cost more than the parking they replace.
-export function business(r, C, opts = {}) {
-  const years = num(opts.years) || C.contractYears, months = years * 12;
-  const rate = num(opts.rate) / 100, mr = Math.pow(1 + rate, 1 / 12) - 1;
-  const annuity = mr > 0 ? (1 - Math.pow(1 + mr, -months)) / mr : months; // present value of €1 per month
-  const units = r.measuresOut.filter(m => m.units > 0 && m.m.kind !== "bikes").map(m => ({ id: m.id, label: m.m.label, unit: m.m.unit, kind: m.m.kind, n: m.units, quote: num((opts.quotes || {})[m.id]) }));
-  const vehicles = units.reduce((a, u) => a + u.n, 0);
-  // Only the spaces these vehicles replace (net of their own spaces), at the average cost of a removed space.
-  const perSpace = r.saved ? r.cost.saved / r.saved : 0;
-  const spaces = r.measuresOut.filter(m => m.units > 0 && m.m.kind !== "bikes").reduce((a, m) => a + m.replaced - m.added, 0);
-  const saved = Math.max(0, spaces) * perSpace;
-  const breakEven = vehicles ? saved / (vehicles * annuity) : null;
-  const app = r.measuresOut.some(m => m.pct > 0 && m.m.app) ? num(opts.appQuote) : 0;
-  const quoted = units.length && units.every(u => u.quote > 0);
-  const monthly = units.reduce((a, u) => a + u.n * u.quote, 0) + app;
-  const contractPV = monthly * annuity;
-  return { years, months, rate: rate * 100, annuity, units, vehicles, spaces, perSpace, saved, breakEven, quoted, monthly, contractPV,
-    net: saved - contractPV, perHome: r.nHomes ? monthly / r.nHomes : 0, app };
-}
-
 // Bicycle storage: the required spaces split by the municipality's size categories, an estimate of the
 // floor area they need (space + half the aisle, rows on both sides), checked against the area in the design.
 const GENERIC_BIKE_CATS = [
@@ -219,7 +199,12 @@ export function bikes(r, C, opts = {}) {
   const cargoEach = 1.0 * (2.7 + aisle / 2);
   const cargoArea = r.cargoBikes * cargoEach;
   const need = rows.reduce((a, x) => a + x.area, 0) + cargoArea;
-  const design = num(opts.design);
+  // The design is entered as m² of storage, or as the number of bicycle spaces drawn.
+  const bySpaces = opts.mode === "spaces";
+  const design = bySpaces ? 0 : num(opts.design);
+  const designSpaces = bySpaces ? Math.round(num(opts.designSpaces)) : 0;
+  const total = count + r.cargoBikes;
+  const ok = bySpaces ? (designSpaces ? designSpaces >= total : null) : (design ? design >= need - 0.5 : null);
   return { base, count, placed: count, toPlace: 0, normBased: C.bikeNorm, rows, cargo: r.cargoBikes, cargoEach, cargoArea,
-    aisle, twoTier, need, design, ok: design ? design >= need - 0.5 : null, area: design || need };
+    aisle, twoTier, need, design, designSpaces, bySpaces, total, ok, area: design || need };
 }

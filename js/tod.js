@@ -12,7 +12,7 @@ export const MEASURES = {
   bikeStorage: { label: "Enough bicycle storage (2 or more per home)", env: "Cycling instead of short car trips.", econ: "Cheaper per user than a car space; supports parking reductions." },
   bikeEntrance: { label: "Bicycle storage at the entrance", env: "Makes cycling the easy choice.", econ: "No extra cost if planned in the SO." },
   throughRoute: { label: "Public route through the plot", env: "Shorter walking and cycling routes for the area.", econ: "Can be part of a Woningbouwimpuls application by the municipality." },
-  mobilityHub: { label: "Mobility hub with shared vehicles", env: "Fewer cars owned; see the PBL range in the scan.", econ: "Replaces car spaces; see the business case in step 6." },
+  mobilityHub: { label: "Mobility hub with shared vehicles", env: "Fewer cars owned; see the PBL range in the scan.", econ: "Replaces car spaces; see the measures in step 3." },
   evCharging: { label: "Charging for shared and private EVs", env: "Lower exhaust emissions.", econ: "Possible MIA/EIA items for companies." },
   plinthUse: { label: "Add the missing daily needs to the plinth", env: "Daily trips on foot instead of by car.", econ: "Rental income and a more valuable location." },
   addHomes: { label: "More homes on the plot", env: "More people near transit; less land taken elsewhere.", econ: "More sellable floor area per m² of land." },
@@ -196,21 +196,34 @@ export function nodePlace(i) {
   const { reach, cbs, state } = i, stops = state.loc.stops || [];
   const near = stops.filter(s => s.kind !== "bus" && s.d <= 800);
   const rapid = stops.some(s => (s.kind === "train" || s.kind === "metro") && s.d <= 1000);
-  const node = [rapid ? 1 : 0, Math.min(near.length / 10, 1), new Set(near.map(s => s.kind)).size / 3, reach ? Math.min(reach.bikeTrain.length / 3, 1) : null].filter(x => x != null);
+  const kinds = new Set(near.map(s => s.kind));
+  // Each part: its 0-1 value, what it is measured from, and whether the project changes it.
+  const nodeParts = [
+    { label: "Train or metro within 1 km", v: rapid ? 1 : 0, raw: rapid ? "yes" : "no" },
+    { label: "Rail, metro and tram stops within 800 m", v: Math.min(near.length / 10, 1), raw: `${near.length} of 10` },
+    { label: "Kinds of rail transit within 800 m", v: kinds.size / 3, raw: `${kinds.size} of 3` },
+    reach ? { label: "Train stations by bike", v: Math.min(reach.bikeTrain.length / 3, 1), raw: `${reach.bikeTrain.length} of 3` } : null
+  ].filter(Boolean);
   const am = reach && reach.amenities;
   const resHa = i.plotM2 ? i.r.nHomes * ((cbs && cbs.householdSize) || 2.1) / (i.plotM2 / 1e4) : null;
-  const place = [am ? am.filter(a => a.walk).length / am.length : null, cbs && cbs.addressDensity ? Math.min(cbs.addressDensity / 2500, 1) : null,
-    resHa != null ? Math.min(resHa / UN_HABITAT_RES_HA, 1) : null].filter(x => x != null);
-  const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-  const n = avg(node), p = avg(place);
+  const placeParts = [
+    am ? { label: "Daily needs on foot", v: am.filter(a => a.walk).length / am.length, raw: `${am.filter(a => a.walk).length} of ${am.length}` } : null,
+    cbs && cbs.addressDensity ? { label: "Address density around (CBS)", v: Math.min(cbs.addressDensity / 2500, 1), raw: `${Math.round(cbs.addressDensity)} per km² of 2,500` } : null,
+    resHa != null ? { label: "Residents per ha on the plot", v: Math.min(resHa / UN_HABITAT_RES_HA, 1), raw: `${Math.round(resHa)} of ${UN_HABITAT_RES_HA}`, project: true } : null,
+    i.fsi != null ? { label: "Floor area ratio on the plot (FSI)", v: Math.min(i.fsi / FSI_FULL, 1), raw: `${i.fsi.toFixed(2)} of ${FSI_FULL}`, project: true } : null
+  ].filter(Boolean);
+  const avg = a => a.length ? a.reduce((x, y) => x + y.v, 0) / a.length : null;
+  const n = avg(nodeParts), p = avg(placeParts);
   if (n == null || p == null) return null;
+  const placeBefore = avg(placeParts.filter(x => !x.project));
   const kind = n > 0.8 && p > 0.8 ? ["stress", "Stress: busy node and busy place. Keep the station area working: space for walking and cycling, no extra car traffic."]
     : n < 0.35 && p < 0.35 ? ["dependence", "Dependence: little transit and little going on. Car use stays high; keep parking flexible and argue for better transit."]
     : n - p > 0.2 ? ["node", "Unsustained node: transit is better than the place uses. Build denser and add homes, jobs and daily needs."]
     : p - n > 0.2 ? ["place", "Unsustained place: the place asks more than transit offers. Add a mobility hub and bike links, and argue for better transit."]
     : ["balance", "Balanced: transit and place match. Keep both growing together."];
-  return { node: n, place: p, kind: kind[0], text: kind[1] };
+  return { node: n, place: p, placeBefore, nodeParts, placeParts, noPlot: !i.plotM2, kind: kind[0], text: kind[1] };
 }
+const FSI_FULL = 2.5; // floor area ratio counted as fully urban (Dutch inner-city blocks reach 2 to 4)
 
 // Green check: park access (3-30-300 and WHO), green cover around, green on the plot, climate flags.
 export function greenCheck(i) {

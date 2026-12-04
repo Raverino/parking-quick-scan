@@ -59,7 +59,8 @@ export const ROTTERDAM = {
   article: n => `https://lokaleregelgeving.overheid.nl/CVDR738708/1#${String(n).startsWith("bijlage") ? n : "artikel_" + String(n).replace(/[a-z]$/, "")}`,
   artLabel: n => String(n).startsWith("bijlage") ? "Bijlage 1" : `Art. ${n}`,
 
-  // Art. 5: zone borders exist only as the map in Bijlage 1, so the user confirms the zone.
+  // Art. 5: zone borders from Rotterdam's GIS layer "Parkeernormen gebiedstypen 2022" (the 2025 map in
+  // Bijlage 1 shows the same borders); the Centrum subarea is traced from Bijlage 1 (approximate).
   zones: {
     A: { short: "Zone A", label: "A · Hoogstedelijk (high-density urban)" },
     B: { short: "Zone B", label: "B · Stadswijken (city districts)" },
@@ -67,7 +68,9 @@ export const ROTTERDAM = {
   },
   defaultZone: "B",
   zoneMap: "bijlage_1",
-  zoneNote: "Rotterdam publishes the zone borders only as a map, so you confirm the zone yourself (art. 5).",
+  zoneNote: "The zone is read from Rotterdam's zone layer (Parkeernormen gebiedstypen, Gemeente Rotterdam); its borders match the 2025 map in Bijlage 1. The Centrum subarea is traced from that map and is accurate to about 50 m.",
+  zoneData: "data/rotterdam_zones.json",
+  subZones: { centrum: { label: "Centrum subarea", short: "Centrum" } },
   slots: SLOTS,
   residentsPresence: [50, 50, 90, 80, 60, 80, 100],
   visitorsPresence: null,
@@ -207,6 +210,7 @@ export const ROTTERDAM = {
       details: "Up to 40%: 20% for the public shared cars (each removes 4 spaces net) plus 20% for the MaaS app. The hub offers at least two kinds of shared vehicle (shared cars and shared two-wheelers); their marked spaces count towards the car or bicycle requirement." }
   },
   defaultMeasures: { levels: { bike: 10, onPlot: 20 }, openToAll: true },
+  altArt: 15, // alternative parking facility for another development
   garage: { art: 7, details: "Each use is present at different times (Tabel 9). With one garage open to all, the garage needs only the highest total over the seven moments (art. 7)." },
   cardsNote: "Bicycle and shared-car discounts need an existing or planned paid-parking area (art. 11, 12). All discounts add up (art. 13). They apply only to buildings with their own, assigned or alternative car parking; residents then get no street permit (art. 13, 18).",
 
@@ -233,7 +237,9 @@ export const ROTTERDAM = {
     if (r.resPct > 0 || r.transit > 0) out.push(["warn", "Discounts apply only with car parking on the own plot, assigned to the building or in an alternative facility; no street parking (art. 13, fourth paragraph).", 13]);
     const offsite = (r.cost.rows.find(x => x.key === "offsite") || {}).after || 0;
     if (offsite) out.push(["warn", `${offsite} spaces in another garage: allowed as an alternative facility for at least 10 years, within ${this.walkResidents[r.zone]} m walking for homes (Tabel 3), shown with an agreement or letter of intent (art. 15).`, 15]);
-    if (r.zone === "A" && r.hasNon) out.push(["warn", "In the Centrum subarea, the norms for other uses are maxima and can drop to 0 by discounts, except work, education and care (art. 6). Check the map.", 6]);
+    const nonCentre = r.uses.some(u => u.def && !["Work", "Education", "Care"].includes(u.def.group));
+    if (loc.sub === "centrum" && nonCentre) out.push(["warn", "Centrum subarea: the car norms for shops, sport, culture and food and drink are maxima and can drop to 0 by discounts (art. 6). This scan uses them as the requirement.", 6]);
+    else if (r.zone === "A" && nonCentre && !loc.zoneFromMap) out.push(["warn", "If the plot lies in the Centrum subarea, the norms for shops, sport, culture and food and drink are maxima (art. 6). Check the map.", 6]);
     if (r.homes.some(h => h.cat === "student") && !r.art9) out.push(["warn", "Student housing uses the size-class norm here; a norm of 0 only applies to a transformation in a paid-parking area without parking on the plot.", 9]);
     if ((ctx.project.type === "transform" || ctx.project.type === "demolish") && r.streetCredit) out.push(["warn", `Netting: ${r.streetCredit.toFixed(1)} spaces credited from the last use at the new busiest moment. The old use must have been legal and in use in the last five years.`, 8]);
     out.push(["ok", "Totals are rounded to whole spaces after adding all uses; 0.50 and up rounds up (art. 3).", 3]);

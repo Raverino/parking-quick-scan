@@ -5,7 +5,7 @@ const f1 = x => (Math.round(x * 10) / 10).toLocaleString("en-GB");
 const fi = x => Math.round(x).toLocaleString("en-GB");
 const eur = x => "€" + Math.round(x).toLocaleString("en-GB");
 
-export function renderReport(el, r, state, { R, N, biz, bk, co, tod, np, gc, adv, scen }) {
+export function renderReport(el, r, state, { R, N, bk, co, tod, np, gc, adv, scen }) {
   const p = state.project, loc = state.loc, today = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   const types = { new: "new build", transform: "transformation of an existing building", demolish: "demolition and new build", topup: "extra floors on an existing building" };
   const homes = r.homes.filter(h => h.n).map(h => `${fi(h.n)} × ${fi(h.gboEach)} m² (${esc(h.sizeLabel)}, ${esc((R.categories[h.cat] || R.categories.owner).label.split(" (")[0].toLowerCase())}${h.form === "house" ? ", house" : ""})`).join(", ");
@@ -46,7 +46,6 @@ export function renderReport(el, r, state, { R, N, biz, bk, co, tod, np, gc, adv
     <h2>4. Mobility package and commitments</h2>
     <ul class="plain">${R.commitments(r, r.ctx).map(t => `<li>${esc(t)}</li>`).join("")}</ul>
     <p>Bicycle spaces: ${fi(bk.count)}${bk.cargo ? ` plus ${bk.cargo} for shared cargo bikes` : ""}, about ${fi(bk.area)} m² of storage. EV charging (Bbl, since 29 May 2026), indicative: ${r.ev.cp} charging points, ${r.ev.pre} pre-cabled spaces, ${r.ev.duct} spaces with ducts.</p>
-    ${biz.vehicles ? `<p>Business case: the ${biz.vehicles} shared vehicles break even at ${eur(biz.breakEven)} per vehicle per month over ${biz.years} years.${biz.quoted ? ` At the operators' quotes the contracts cost ${eur(biz.contractPV)}, a net result of ${eur(biz.net)} (${eur(biz.perHome)} per home per month if passed on).` : " Operator quotes are still needed."}</p>` : ""}
 
     <h2>5. Cost, space and carbon</h2>
     <div class="tbl-wrap"><table><thead><tr><th>Parking type</th><th class="n">Baseline</th><th class="n">Required</th><th class="n">€ per space</th><th class="n">Saved</th></tr></thead><tbody>
